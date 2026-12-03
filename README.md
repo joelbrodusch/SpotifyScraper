@@ -34,17 +34,18 @@ ID_PLAYLIST=your_playlist_id
 uv run main.py
 ```
 On the first run, the `playlist.txt` file is created with all fetched tracks. On subsequent runs, only tracks added since the last sync are appended.
-> ✅ The script now automatically paginates through the Spotify API (which returns a maximum of **100 tracks per request**) to fetch the **entire playlist**, regardless of its size — no manual offset configuration needed.
+> ✅ The script automatically paginates through the Spotify API (following the `next` link of each page) to fetch the **entire playlist**, regardless of its size — no manual offset configuration needed.
 ---
 
 ## 🔧 Functions
 | Function | Description |
 |---|---|
-| `get_token()` | Obtains an access token via the Client Credentials Flow |
+| `load_config()` | Loads `CLIENT_ID`, `CLIENT_SECRET` and `ID_PLAYLIST` from the environment / `.env` |
+| `get_token(client_id, client_secret)` | Obtains an access token via the Client Credentials Flow |
 | `get_auth_header(token)` | Generates the Bearer authorization header |
-| `get_playlist_items(token, id_playlist, offset)` | Fetches up to 100 tracks from the Spotify API, starting at `offset` |
-| `get_all_playlist_items(token, id_playlist)` | Automatically paginates through `get_playlist_items()` to fetch **all** tracks of the playlist |
-| `json_to_txt(items)` | Writes new tracks to `playlist.txt` |
+| `get_all_playlist_items(token, id_playlist)` | Fetches **all** tracks of the playlist by following the API's `next` links |
+| `format_track(track)` | Formats a track as `Artist1, Artist2 — Title` |
+| `json_to_txt(items)` | Appends new tracks to `playlist.txt` and updates the last addition date |
 ---
 
 ## 📦 Dependencies

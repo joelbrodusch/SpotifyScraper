@@ -1,50 +1,55 @@
 import os
 import base64
 import sys
-from requests import post, get
-from dotenv import load_dotenv
 from typing import Any
 
-# Load environment variables (from a .env file)
-try:
+from requests import post, get, RequestException
+from dotenv import load_dotenv
+
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+API_URL = "https://api.spotify.com/v1"
+PAGE_SIZE = 50
+TIMEOUT = 10  # seconds
+FOOTER = "\nLast addition date:\n"
+OUTPUT_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "playlist.txt"
+)
+
+
+def load_config() -> tuple[str, str, str]:
+    """
+    Loads the configuration from the environment (or a .env file).
+
+    :return: client_id, client_secret and id_playlist
+    """
     load_dotenv()
     client_id = os.getenv("CLIENT_ID")
     client_secret = os.getenv("CLIENT_SECRET")
     id_playlist = os.getenv("ID_PLAYLIST")
     if not client_id or not client_secret or not id_playlist:
-        raise Exception("Missing variables in .env")
-except Exception as e:
-    print(e)
-    sys.exit()
+        sys.exit("Missing variables in .env "
+                 "(CLIENT_ID, CLIENT_SECRET, ID_PLAYLIST)")
+    return client_id, client_secret, id_playlist
 
 
-def get_token() -> str:
+def get_token(client_id: str, client_secret: str) -> str:
     """
-    Requests an access token using the client_id and client_secret
-    provided by the environment.
+    Requests an access token using the Client Credentials Flow.
 
+    :param client_id: Spotify app client ID
+    :param client_secret: Spotify app client secret
     :return: The token used to make requests to the API.
     """
-    try:
-        auth_string = f"{client_id}:{client_secret}"
-        auth_bytes = auth_string.encode('utf-8')
-        auth_base64 = str(base64.b64encode(auth_bytes), "utf-8")
-
-        url = "https://accounts.spotify.com/api/token"
-        headers = {
-            # The space after Basic is required!
-            "Authorization": "Basic " + auth_base64,
-            "Content-Type": "application/x-www-form-urlencoded"
-        }
-        data = {"grant_type": "client_credentials"}
-        result = post(url, headers=headers, data=data)
-        result.raise_for_status()
-        json_result = result.json()
-        token = str(json_result["access_token"])
-        return token
-    except Exception as e:
-        print(e)
-        sys.exit()
+    auth_bytes = f"{client_id}:{client_secret}".encode("utf-8")
+    auth_base64 = base64.b64encode(auth_bytes).decode("utf-8")
+    headers = {
+        "Authorization": f"Basic {auth_base64}",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    data = {"grant_type": "client_credentials"}
+    result = post(TOKEN_URL, headers=headers, data=data, timeout=TIMEOUT)
+    result.raise_for_status()
+    return str(result.json()["access_token"])
 
 
 def get_auth_header(token: str) -> dict[str, str]:
@@ -54,118 +59,96 @@ def get_auth_header(token: str) -> dict[str, str]:
     :param token: Token used to authenticate the request
     :return: The request header
     """
-    return {"Authorization": "Bearer " + token}
+    return {"Authorization": f"Bearer {token}"}
 
 
-def get_playlist_items(token: str, id_playlist: str, offset: int = 0) -> Any:
+def get_all_playlist_items(token: str,
+                           id_playlist: str) -> list[dict[str, Any]]:
     """
-    Sends a request to the Spotify API to get the list of tracks in the
-    given playlist.
-    The request fetches at most 100 tracks. Make sure to set the offset
-    accordingly.
+    Fetches all the tracks of a playlist, following the `next` link
+    returned by the Spotify API until the last page.
 
     :param token: Token used to authenticate the request
     :param id_playlist: Playlist ID
-    :param offset: Index from which tracks are fetched
-
-    :return: The fetched tracks, in JSON format
+    :return: The complete list of fetched tracks
     """
-    url = "https://api.spotify.com/v1/playlists/" + id_playlist + \
-        ("/items?fields=items%28added_at%2C+item%28name%2C+artists%28name%29"
-         "%29%29&offset=") + str(offset)
+    url: str | None = f"{API_URL}/playlists/{id_playlist}/items"
+    params: dict[str, Any] | None = {
+        "fields": "next,items(added_at,item(name,artists(name)))",
+        "limit": PAGE_SIZE,
+    }
     headers = get_auth_header(token)
-    result = get(url, headers=headers)
-    result.raise_for_status()
-    json_result = result.json()
+    all_items: list[dict[str, Any]] = []
 
-    # To get the result in a JSON file instead:
-    # with open("playlist.json", "w", encoding="utf-8") as f:
-    #    json.dump(json_result, f, indent=4)
-    return json_result
+    while url:
+        result = get(url, headers=headers, params=params, timeout=TIMEOUT)
+        result.raise_for_status()
+        page = result.json()
+        all_items.extend(page.get("items", []))
+        url = page.get("next")
+        params = None  # `next` already contains every query parameter
+
+    return all_items
 
 
-def get_all_playlist_items(token: str, id_playlist: str) -> Any:
+def format_track(track: dict[str, Any]) -> str:
     """
-    Fetches all the tracks of a playlist by automatically paginating in
-    chunks of 100 (the maximum limit enforced by the Spotify API).
+    Formats a track as "Artist1, Artist2 — Title".
 
-    :param token: Token used to authenticate the request
-    :param id_playlist: Playlist ID
-
-    :return: The complete list of fetched tracks, in JSON format
+    :param track: A playlist item returned by the API
+    :return: The formatted line, followed by a blank line
     """
-    page_size = 100
-    offset = 0
-    all_items: list[Any] = []
-
-    while True:
-        page = get_playlist_items(token, id_playlist, offset)
-        page_items = page.get("items", [])
-        all_items.extend(page_items)
-
-        if len(page_items) < page_size:
-            break
-        offset += page_size
-
-    return {"items": all_items}
+    artists = ", ".join(a["name"] for a in track["item"]["artists"])
+    return f"{artists} — {track['item']['name']}\n\n"
 
 
-def json_to_txt(items: Any) -> None:
+def json_to_txt(items: list[dict[str, Any]]) -> None:
     """
-    Writes to playlist.txt the tracks whose added date is later than the
-    last track added to the file.
+    Appends to playlist.txt the tracks whose added date is later than the
+    last addition date stored in the file, then updates that date.
 
-    :param items: The JSON list of tracks obtained from the request.
+    :param items: The list of tracks obtained from the API.
     """
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    filename = os.path.join(script_dir, "playlist.txt")
-    n = len(items["items"])
+    # Local or removed tracks have no `item`
+    items = [t for t in items if t.get("item")]
+    if not items:
+        print("Playlist is empty.")
+        return
+    latest = max(t["added_at"] for t in items)
 
-    if not os.path.isfile(filename):
-        print("Starting first write.")
-        with open(filename, "w") as f:
-            s = ""
-            for track in items["items"]:
-                artists = track["item"]["artists"]
-                n_artists = len(artists)
-                for i, artist in enumerate(artists):
-                    sep = " " if i == n_artists - 1 else ", "
-                    s += artist["name"] + sep
-                s += "— " + track["item"]["name"] + "\n\n"
-            last_added_at = items["items"][n - 1]["added_at"]
-            s += f"\nLast addition date:\n{last_added_at}"
-            f.write(s)
-            print("First write complete.")
+    body, last_date = "", ""
+    if os.path.isfile(OUTPUT_FILE):
+        with open(OUTPUT_FILE, encoding="utf-8") as f:
+            body, _, last_date = f.read().rpartition(FOOTER)
+        last_date = last_date.strip()
     else:
-        with open(filename, "r") as f:
-            lines = f.readlines()
-            last_line = lines[len(lines) - 1]
+        print("Starting first write.")
 
-        if (last_line < items["items"][n - 1]["added_at"]):
-            print("Starting write.")
-            with open(filename, "w") as f:
-                s = ""
-                nb_added = 0
-                for track in items["items"]:
-                    if (last_line < track["added_at"]):
-                        nb_added += 1
-                        artists = track["item"]["artists"]
-                        n_artists = len(artists)
-                        for i, artist in enumerate(artists):
-                            sep = " " if i == n_artists - 1 else ", "
-                            s += artist["name"] + sep
-                        s += "— " + track["item"]["name"] + "\n\n"
-                last_added_at = items["items"][n - 1]["added_at"]
-                s += f"\nLast addition date:\n{last_added_at}"
-                f.write(s)
-                print("Write complete.")
-                print(f"{nb_added} tracks added.")
-        else:
-            print("No tracks to add to the file.")
+    new_tracks = sorted(
+        (t for t in items if t["added_at"] > last_date),
+        key=lambda t: t["added_at"],
+    )
+    if not new_tracks:
+        print("No tracks to add to the file.")
+        return
+
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+        f.write(body + "".join(map(format_track, new_tracks))
+                + FOOTER + latest)
+    print("Write complete.")
+    print(f"{len(new_tracks)} tracks added.")
+
+
+def main() -> None:
+    client_id, client_secret, id_playlist = load_config()
+    try:
+        token = get_token(client_id, client_secret)
+        print("Request in progress...")
+        items = get_all_playlist_items(token, id_playlist)
+    except RequestException as e:
+        sys.exit(f"Spotify API error: {e}")
+    json_to_txt(items)
 
 
 if __name__ == "__main__":
-    token = get_token()
-    print("Request in progress...")
-    items = get_all_playlist_items(token, id_playlist)
-    json_to_txt(items)
+    main()
