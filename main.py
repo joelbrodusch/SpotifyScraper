@@ -119,7 +119,17 @@ def json_to_txt(items: list[dict[str, Any]]) -> None:
     body, last_date = "", ""
     if os.path.isfile(OUTPUT_FILE):
         with open(OUTPUT_FILE, encoding="utf-8") as f:
-            body, _, last_date = f.read().rpartition(FOOTER)
+            content = f.read()
+        # Match the footer even without its leading newline (e.g. when the
+        # file only contains the footer), otherwise the whole file would be
+        # taken as the date and no track would ever be considered new.
+        marker = FOOTER.strip("\n")
+        if marker in content:
+            body, _, last_date = content.rpartition(marker)
+            body = body.rstrip("\n")
+            body = body + "\n\n" if body else ""
+        else:
+            body = content
         last_date = last_date.strip()
     else:
         print("Starting first write.")
